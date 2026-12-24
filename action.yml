@@ -137,10 +137,10 @@ outputs:
     value: ${{ steps.changed.outputs.skip == 'true' && '0' || (steps.scan.outputs.gated-findings || '0') }}
   report-path:
     description: "Absolute path to the JSON report on the runner (empty when skipped or no report was produced)"
-    value: ${{ steps.changed.outputs.skip == 'true' && '' || steps.scan.outputs.report-path }}
+    value: ${{ steps.changed.outputs.skip != 'true' && steps.scan.outputs.report-path || '' }}
   sarif-path:
     description: "Path to the SARIF v2.1.0 report when sarif-out was configured and produced"
-    value: ${{ steps.changed.outputs.skip == 'true' && '' || steps.scan.outputs.sarif-path }}
+    value: ${{ steps.changed.outputs.skip != 'true' && steps.scan.outputs.sarif-path || '' }}
 
 runs:
   using: composite

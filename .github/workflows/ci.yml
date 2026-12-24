@@ -119,7 +119,7 @@ jobs:
 
       - name: E2E candidate check (passed + provenance attestation + artifact upload)
         id: e2e-pass
-        uses: ./
+        uses: $/
         with:
           backend: elastic
           elasticsearch-url: ${{ steps.mock.outputs.url }}
@@ -148,7 +148,7 @@ jobs:
 
       - name: E2E candidate check (blocked advisory + redacted + disclosed path + SARIF)
         id: e2e-blocked
-        uses: ./
+        uses: $/
         with:
           backend: elastic
           elasticsearch-url: ${{ steps.mock.outputs.url }}
@@ -185,7 +185,7 @@ jobs:
 
       - name: E2E installed scan (ranked redacted summary)
         id: e2e-installed
-        uses: ./
+        uses: $/
         with:
           backend: elastic
           elasticsearch-url: ${{ steps.mock.outputs.url }}
