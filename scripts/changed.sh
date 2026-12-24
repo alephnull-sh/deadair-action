@@ -242,6 +242,7 @@ if [[ $changed_only != true ]]; then
 					selected_count=$((selected_count + 1))
 				fi
 			elif [[ -d $p ]]; then
+				norm_root=$(normalize_rel "$p")
 				find_out=$(mktemp "$runner_tmp/deadair-find.XXXXXX")
 				if ! find "$p" -type f -print0 >"$find_out"; then
 					rm -f "$find_out"
@@ -249,7 +250,11 @@ if [[ $changed_only != true ]]; then
 				fi
 				while IFS= read -r -d '' found_file; do
 					rel_f=$(normalize_rel "$found_file")
-					if is_supported_rule_file "$rel_f" && ! matches_excluded "$rel_f"; then
+					rel_sub="$rel_f"
+					if [[ $norm_root != . && $rel_f == "$norm_root/"* ]]; then
+						rel_sub="${rel_f#"$norm_root"/}"
+					fi
+					if is_supported_rule_file "$rel_sub" && ! matches_excluded "$rel_f"; then
 						printf '%s\0' "$rel_f" >>"$rules_list"
 						selected_count=$((selected_count + 1))
 					fi
@@ -383,7 +388,7 @@ in_configured_root() {
 
 matches_configured_root() {
 	local rel="$1"
-	local root
+	local root rel_sub
 	for root in "${norm_roots[@]}"; do
 		if [[ $rel == "$root" ]]; then
 			return 0
@@ -393,7 +398,8 @@ matches_configured_root() {
 				return 0
 			fi
 		elif [[ -d $root && $rel == "$root/"* ]]; then
-			if is_supported_rule_file "$rel"; then
+			rel_sub="${rel#"$root"/}"
+			if is_supported_rule_file "$rel_sub"; then
 				return 0
 			fi
 		fi
