@@ -1,0 +1,364 @@
+name: "deadair — Detection Coverage Check"
+description: "Check whether Microsoft Sentinel, Elastic, and OpenSearch detections have the live logs they need in PRs and CI."
+
+inputs:
+  backend:
+    description: "Backend to scan (elastic, opensearch, or sentinel); falls back to DEADAIR_BACKEND or elastic"
+    required: false
+  elasticsearch-url:
+    description: "Elasticsearch base URL (or DEADAIR_ES_URL)"
+    required: false
+  kibana-url:
+    description: "Kibana base URL (or DEADAIR_KIBANA_URL)"
+    required: false
+  kibana-space:
+    description: "Elastic Kibana space containing the rules"
+    required: false
+  api-key:
+    description: "Elastic API key; also used for OpenSearch when opensearch-api-key is empty (or DEADAIR_API_KEY)"
+    required: false
+  api-key-file:
+    description: "Path to a file containing the Elastic or OpenSearch API key"
+    required: false
+  opensearch-url:
+    description: "OpenSearch base URL (or DEADAIR_OPENSEARCH_URL)"
+    required: false
+  opensearch-username:
+    description: "OpenSearch basic-auth username (or DEADAIR_OPENSEARCH_USERNAME)"
+    required: false
+  opensearch-password:
+    description: "OpenSearch basic-auth password (or DEADAIR_OPENSEARCH_PASSWORD)"
+    required: false
+  opensearch-password-file:
+    description: "Path to a file containing the OpenSearch basic-auth password"
+    required: false
+  opensearch-api-key:
+    description: "OpenSearch API key (or DEADAIR_OPENSEARCH_API_KEY)"
+    required: false
+  azure-subscription-id:
+    description: "Azure subscription containing the Sentinel workspace (or DEADAIR_AZURE_SUBSCRIPTION_ID)"
+    required: false
+  azure-resource-group:
+    description: "Azure resource group containing the Sentinel workspace (or DEADAIR_AZURE_RESOURCE_GROUP)"
+    required: false
+  sentinel-workspace:
+    description: "Sentinel Log Analytics workspace resource name (or DEADAIR_SENTINEL_WORKSPACE)"
+    required: false
+  sentinel-workspace-id:
+    description: "Log Analytics workspace customer ID override; discovered through ARM when empty"
+    required: false
+  sentinel-remotes-file:
+    description: "Path to a JSON file mapping literal workspace() targets for cross-workspace rules"
+    required: false
+  ca-cert:
+    description: "Path to a PEM certificate authority file to trust for SIEM TLS connections"
+    required: false
+  timeout:
+    description: "Overall scan timeout (for example 90s or 2m)"
+    required: false
+  concurrency:
+    description: "Maximum parallel read-only backend queries"
+    required: false
+  candidate-rule:
+    description: "Candidate rule file or directory to check without installing; put multiple paths on separate lines. Omit to scan installed SIEM rules."
+    required: false
+  changed-only:
+    description: "Restrict candidate-rule to rule files added, copied, modified, or renamed in the current pull request or push. Zero matching rule files skips the scan cleanly."
+    required: false
+    default: "false"
+  policy-file:
+    description: "Path to a deadair policy JSON file (expected feeds, field checks, thresholds, gates)"
+    required: false
+  downtime-file:
+    description: "Path to a deadair expected-downtime JSON file"
+    required: false
+  max-stale:
+    description: "Source freshness window before a source counts as stale (for example 30m or 2h)"
+    required: false
+  fail-on:
+    description: "Enforcement mode: findings (fail on blocked and incomplete) or never (advisory: pass on blocked, still fail on incomplete)"
+    required: false
+    default: findings
+  redact-report:
+    description: "Replace live infrastructure and rule names with HMAC pseudonyms; only the exact value false disables redaction"
+    required: false
+    default: "true"
+  redact-key-file:
+    description: "Path to a secret HMAC key file (>=32 bytes) for stable pseudonyms across runs; implies redaction"
+    required: false
+  disclose-candidate-paths:
+    description: "Independently control whether workspace-relative candidate paths and verified lines appear in SARIF, summaries, and annotations (true or false; empty defaults to false when redacted and true when unredacted)"
+    required: false
+  annotations:
+    description: "Emit native GitHub workflow annotations (::error and ::warning) using verified locations"
+    required: false
+    default: "true"
+  sarif-out:
+    description: "Write a SARIF v2.1.0 report to this path for GitHub Code Scanning"
+    required: false
+  upload-artifact:
+    description: "Upload the JSON report as a workflow artifact"
+    required: false
+    default: "true"
+  artifact-name:
+    description: "Name for the uploaded JSON report artifact; use a unique value per matrix job"
+    required: false
+    default: deadair-report
+  retention-days:
+    description: "Retention days for the uploaded JSON report artifact"
+    required: false
+    default: "14"
+  verify-attestation:
+    description: "Verify the downloaded deadair release binary with gh attestation verify in addition to mandatory SHA-256 verification"
+    required: false
+    default: "false"
+  binary-base-url:
+    description: "Optional mirror base URL serving deadair_<version>_<os>-<arch>[.exe] for restricted networks; still verified against pinned SHA-256 checksums"
+    required: false
+  binary-path:
+    description: "Optional path to a pre-staged deadair binary on self-hosted runners; still verified against pinned SHA-256 checksums"
+    required: false
+
+outputs:
+  outcome:
+    description: "Actual assessment outcome independent of fail-on: passed, blocked, incomplete, or skipped"
+    value: ${{ steps.changed.outputs.skip == 'true' && 'skipped' || (steps.scan.outputs.outcome || 'incomplete') }}
+  exit-code:
+    description: "deadair exit code (0 passed/skipped, 1 blocked findings, 2 incomplete or error)"
+    value: ${{ steps.changed.outputs.skip == 'true' && '0' || (steps.scan.outputs.exit-code || '2') }}
+  dead-count:
+    description: "Number of assessed detections that cannot fire"
+    value: ${{ steps.changed.outputs.skip == 'true' && '0' || (steps.scan.outputs.dead-count || '0') }}
+  impaired-count:
+    description: "Number of assessed detections with reduced visibility"
+    value: ${{ steps.changed.outputs.skip == 'true' && '0' || (steps.scan.outputs.impaired-count || '0') }}
+  gated-findings:
+    description: "Number of active findings gating the configured policy"
+    value: ${{ steps.changed.outputs.skip == 'true' && '0' || (steps.scan.outputs.gated-findings || '0') }}
+  report-path:
+    description: "Absolute path to the JSON report on the runner (empty when skipped or no report was produced)"
+    value: ${{ steps.changed.outputs.skip == 'true' && '' || steps.scan.outputs.report-path }}
+  sarif-path:
+    description: "Path to the SARIF v2.1.0 report when sarif-out was configured and produced"
+    value: ${{ steps.changed.outputs.skip == 'true' && '' || steps.scan.outputs.sarif-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve rule selection
+      id: changed
+      shell: bash
+      env:
+        DEADAIR_ACTION_CANDIDATE_RULE: ${{ inputs.candidate-rule }}
+        DEADAIR_ACTION_CHANGED_ONLY: ${{ inputs.changed-only }}
+        DEADAIR_ACTION_FAIL_ON: ${{ inputs.fail-on }}
+        DEADAIR_ACTION_DISCLOSE_CANDIDATE_PATHS: ${{ inputs.disclose-candidate-paths }}
+        DEADAIR_ACTION_ANNOTATIONS: ${{ inputs.annotations }}
+        DEADAIR_ACTION_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
+        DEADAIR_ACTION_UPLOAD_ARTIFACT: ${{ inputs.upload-artifact }}
+        DEADAIR_BACKEND: ""
+        DEADAIR_ES_URL: ""
+        DEADAIR_KIBANA_URL: ""
+        DEADAIR_API_KEY: ""
+        DEADAIR_OPENSEARCH_URL: ""
+        DEADAIR_OPENSEARCH_USERNAME: ""
+        DEADAIR_OPENSEARCH_PASSWORD: ""
+        DEADAIR_OPENSEARCH_API_KEY: ""
+        DEADAIR_AZURE_SUBSCRIPTION_ID: ""
+        DEADAIR_AZURE_RESOURCE_GROUP: ""
+        DEADAIR_SENTINEL_WORKSPACE: ""
+        DEADAIR_SENTINEL_WORKSPACE_ID: ""
+        DEADAIR_SENTINEL_REMOTES: ""
+        DEADAIR_REDACT_KEY_FILE: ""
+        AZURE_TENANT_ID: ""
+        AZURE_CLIENT_ID: ""
+        AZURE_CLIENT_SECRET: ""
+        AZURE_USERNAME: ""
+        AZURE_PASSWORD: ""
+        AZURE_CLIENT_CERTIFICATE_PATH: ""
+        AZURE_CLIENT_CERTIFICATE_PASSWORD: ""
+        AZURE_FEDERATED_TOKEN_FILE: ""
+        AZURE_AUTHORITY_HOST: ""
+        AZURE_TOKEN_CREDENTIALS: ""
+        AZURE_CONFIG_DIR: ""
+        MSI_ENDPOINT: ""
+        MSI_SECRET: ""
+        IDENTITY_ENDPOINT: ""
+        IDENTITY_HEADER: ""
+        IMDS_ENDPOINT: ""
+        ACTIONS_ID_TOKEN_REQUEST_URL: ""
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
+      run: bash "$GITHUB_ACTION_PATH/scripts/changed.sh"
+
+    - name: Install verified deadair binary
+      id: install
+      if: steps.changed.outputs.skip != 'true' && steps.changed.outputs.failed != 'true'
+      shell: bash
+      env:
+        DEADAIR_ACTION_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
+        DEADAIR_ACTION_BINARY_BASE_URL: ${{ inputs.binary-base-url }}
+        DEADAIR_ACTION_BINARY_PATH: ${{ inputs.binary-path }}
+        GH_TOKEN: ${{ inputs.verify-attestation == 'true' && github.token || '' }}
+        DEADAIR_BACKEND: ""
+        DEADAIR_ES_URL: ""
+        DEADAIR_KIBANA_URL: ""
+        DEADAIR_API_KEY: ""
+        DEADAIR_OPENSEARCH_URL: ""
+        DEADAIR_OPENSEARCH_USERNAME: ""
+        DEADAIR_OPENSEARCH_PASSWORD: ""
+        DEADAIR_OPENSEARCH_API_KEY: ""
+        DEADAIR_AZURE_SUBSCRIPTION_ID: ""
+        DEADAIR_AZURE_RESOURCE_GROUP: ""
+        DEADAIR_SENTINEL_WORKSPACE: ""
+        DEADAIR_SENTINEL_WORKSPACE_ID: ""
+        DEADAIR_SENTINEL_REMOTES: ""
+        DEADAIR_REDACT_KEY_FILE: ""
+        AZURE_TENANT_ID: ""
+        AZURE_CLIENT_ID: ""
+        AZURE_CLIENT_SECRET: ""
+        AZURE_USERNAME: ""
+        AZURE_PASSWORD: ""
+        AZURE_CLIENT_CERTIFICATE_PATH: ""
+        AZURE_CLIENT_CERTIFICATE_PASSWORD: ""
+        AZURE_FEDERATED_TOKEN_FILE: ""
+        AZURE_AUTHORITY_HOST: ""
+        AZURE_TOKEN_CREDENTIALS: ""
+        AZURE_CONFIG_DIR: ""
+        MSI_ENDPOINT: ""
+        MSI_SECRET: ""
+        IDENTITY_ENDPOINT: ""
+        IDENTITY_HEADER: ""
+        IMDS_ENDPOINT: ""
+        ACTIONS_ID_TOKEN_REQUEST_URL: ""
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
+      run: bash "$GITHUB_ACTION_PATH/scripts/install.sh"
+
+    - name: Run deadair coverage check
+      id: scan
+      if: steps.changed.outputs.skip != 'true' && steps.changed.outputs.failed != 'true'
+      shell: bash
+      env:
+        DEADAIR_ACTION_BINARY: ${{ steps.install.outputs.binary-path }}
+        DEADAIR_ACTION_RULES_FILE: ${{ steps.changed.outputs.rules-file }}
+        DEADAIR_ACTION_BACKEND: ${{ inputs.backend }}
+        DEADAIR_ACTION_ES_URL: ${{ inputs.elasticsearch-url }}
+        DEADAIR_ACTION_KIBANA_URL: ${{ inputs.kibana-url }}
+        DEADAIR_ACTION_KIBANA_SPACE: ${{ inputs.kibana-space }}
+        DEADAIR_ACTION_API_KEY: ${{ inputs.api-key }}
+        DEADAIR_ACTION_API_KEY_FILE: ${{ inputs.api-key-file }}
+        DEADAIR_ACTION_OPENSEARCH_URL: ${{ inputs.opensearch-url }}
+        DEADAIR_ACTION_OPENSEARCH_USERNAME: ${{ inputs.opensearch-username }}
+        DEADAIR_ACTION_OPENSEARCH_PASSWORD: ${{ inputs.opensearch-password }}
+        DEADAIR_ACTION_OPENSEARCH_PASSWORD_FILE: ${{ inputs.opensearch-password-file }}
+        DEADAIR_ACTION_OPENSEARCH_API_KEY: ${{ inputs.opensearch-api-key }}
+        DEADAIR_ACTION_AZURE_SUBSCRIPTION_ID: ${{ inputs.azure-subscription-id }}
+        DEADAIR_ACTION_AZURE_RESOURCE_GROUP: ${{ inputs.azure-resource-group }}
+        DEADAIR_ACTION_SENTINEL_WORKSPACE: ${{ inputs.sentinel-workspace }}
+        DEADAIR_ACTION_SENTINEL_WORKSPACE_ID: ${{ inputs.sentinel-workspace-id }}
+        DEADAIR_ACTION_SENTINEL_REMOTES_FILE: ${{ inputs.sentinel-remotes-file }}
+        DEADAIR_ACTION_CA_CERT: ${{ inputs.ca-cert }}
+        DEADAIR_ACTION_TIMEOUT: ${{ inputs.timeout }}
+        DEADAIR_ACTION_CONCURRENCY: ${{ inputs.concurrency }}
+        DEADAIR_ACTION_POLICY_FILE: ${{ inputs.policy-file }}
+        DEADAIR_ACTION_DOWNTIME_FILE: ${{ inputs.downtime-file }}
+        DEADAIR_ACTION_MAX_STALE: ${{ inputs.max-stale }}
+        DEADAIR_ACTION_REDACT_REPORT: ${{ inputs.redact-report }}
+        DEADAIR_ACTION_REDACT_KEY_FILE: ${{ inputs.redact-key-file }}
+        DEADAIR_ACTION_DISCLOSE_CANDIDATE_PATHS: ${{ inputs.disclose-candidate-paths }}
+        DEADAIR_ACTION_ANNOTATIONS: ${{ inputs.annotations }}
+        DEADAIR_ACTION_SARIF_OUT: ${{ inputs.sarif-out }}
+        DEADAIR_REDACT_KEY_FILE: ""
+        ACTIONS_ID_TOKEN_REQUEST_URL: ""
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
+      run: bash "$GITHUB_ACTION_PATH/scripts/scan.sh"
+
+    - name: Upload JSON evidence
+      if: steps.changed.outputs.skip != 'true' && steps.scan.outputs.report-created == 'true' && inputs.upload-artifact == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      env:
+        DEADAIR_BACKEND: ""
+        DEADAIR_ES_URL: ""
+        DEADAIR_KIBANA_URL: ""
+        DEADAIR_API_KEY: ""
+        DEADAIR_OPENSEARCH_URL: ""
+        DEADAIR_OPENSEARCH_USERNAME: ""
+        DEADAIR_OPENSEARCH_PASSWORD: ""
+        DEADAIR_OPENSEARCH_API_KEY: ""
+        DEADAIR_AZURE_SUBSCRIPTION_ID: ""
+        DEADAIR_AZURE_RESOURCE_GROUP: ""
+        DEADAIR_SENTINEL_WORKSPACE: ""
+        DEADAIR_SENTINEL_WORKSPACE_ID: ""
+        DEADAIR_SENTINEL_REMOTES: ""
+        DEADAIR_REDACT_KEY_FILE: ""
+        AZURE_TENANT_ID: ""
+        AZURE_CLIENT_ID: ""
+        AZURE_CLIENT_SECRET: ""
+        AZURE_USERNAME: ""
+        AZURE_PASSWORD: ""
+        AZURE_CLIENT_CERTIFICATE_PATH: ""
+        AZURE_CLIENT_CERTIFICATE_PASSWORD: ""
+        AZURE_FEDERATED_TOKEN_FILE: ""
+        AZURE_AUTHORITY_HOST: ""
+        AZURE_TOKEN_CREDENTIALS: ""
+        AZURE_CONFIG_DIR: ""
+        MSI_ENDPOINT: ""
+        MSI_SECRET: ""
+        IDENTITY_ENDPOINT: ""
+        IDENTITY_HEADER: ""
+        IMDS_ENDPOINT: ""
+        ACTIONS_ID_TOKEN_REQUEST_URL: ""
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.scan.outputs.report-path }}
+        if-no-files-found: error
+        retention-days: ${{ inputs.retention-days }}
+
+    - name: Apply enforcement policy
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        DEADAIR_ACTION_SKIP: ${{ steps.changed.outputs.skip }}
+        DEADAIR_ACTION_SELECTION_FAILED: ${{ steps.changed.outputs.failed }}
+        DEADAIR_ACTION_INSTALL_OUTCOME: ${{ steps.install.outcome }}
+        DEADAIR_ACTION_OUTCOME: ${{ steps.scan.outputs.outcome }}
+        DEADAIR_ACTION_EXIT_CODE: ${{ steps.scan.outputs.exit-code }}
+        DEADAIR_ACTION_REPORT_CREATED: ${{ steps.scan.outputs.report-created }}
+        DEADAIR_ACTION_FAIL_ON: ${{ inputs.fail-on }}
+        DEADAIR_BACKEND: ""
+        DEADAIR_ES_URL: ""
+        DEADAIR_KIBANA_URL: ""
+        DEADAIR_API_KEY: ""
+        DEADAIR_OPENSEARCH_URL: ""
+        DEADAIR_OPENSEARCH_USERNAME: ""
+        DEADAIR_OPENSEARCH_PASSWORD: ""
+        DEADAIR_OPENSEARCH_API_KEY: ""
+        DEADAIR_AZURE_SUBSCRIPTION_ID: ""
+        DEADAIR_AZURE_RESOURCE_GROUP: ""
+        DEADAIR_SENTINEL_WORKSPACE: ""
+        DEADAIR_SENTINEL_WORKSPACE_ID: ""
+        DEADAIR_SENTINEL_REMOTES: ""
+        DEADAIR_REDACT_KEY_FILE: ""
+        AZURE_TENANT_ID: ""
+        AZURE_CLIENT_ID: ""
+        AZURE_CLIENT_SECRET: ""
+        AZURE_USERNAME: ""
+        AZURE_PASSWORD: ""
+        AZURE_CLIENT_CERTIFICATE_PATH: ""
+        AZURE_CLIENT_CERTIFICATE_PASSWORD: ""
+        AZURE_FEDERATED_TOKEN_FILE: ""
+        AZURE_AUTHORITY_HOST: ""
+        AZURE_TOKEN_CREDENTIALS: ""
+        AZURE_CONFIG_DIR: ""
+        MSI_ENDPOINT: ""
+        MSI_SECRET: ""
+        IDENTITY_ENDPOINT: ""
+        IDENTITY_HEADER: ""
+        IMDS_ENDPOINT: ""
+        ACTIONS_ID_TOKEN_REQUEST_URL: ""
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
+      run: bash "$GITHUB_ACTION_PATH/scripts/gate.sh"
+
+branding:
+  icon: activity
+  color: blue

@@ -1,0 +1,110 @@
+name: Sync deadair CLI checksums
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Exact deadair release tag to pin (for example v1.1.0)"
+        required: true
+        type: string
+  repository_dispatch:
+    types: [cli-release]
+
+permissions: {}
+
+jobs:
+  sync:
+    name: Verify upstream release and open checksum PR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Verify upstream binaries, attestations, and checksums
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_VERSION: ${{ inputs.version || github.event.client_payload.version }}
+        run: |
+          set -euo pipefail
+          version=$(printf '%s' "$DISPATCH_VERSION" | tr -d '[:space:]')
+          if [[ ! $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "version must match vX.Y.Z (got: $version)" >&2
+            exit 1
+          fi
+
+          tmpdir=$(mktemp -d)
+          trap 'rm -rf "$tmpdir"' EXIT
+
+          gh release download "$version" -R alephnull-sh/deadair -D "$tmpdir"
+          (cd "$tmpdir" && sha256sum -c checksums.txt)
+
+          for bin in \
+            "deadair_${version}_darwin-amd64" \
+            "deadair_${version}_darwin-arm64" \
+            "deadair_${version}_linux-amd64" \
+            "deadair_${version}_linux-arm64" \
+            "deadair_${version}_windows-amd64.exe" \
+            "deadair_${version}_windows-arm64.exe"; do
+            if [[ ! -f "$tmpdir/$bin" ]]; then
+              echo "missing expected release binary: $bin" >&2
+              exit 1
+            fi
+            gh attestation verify "$tmpdir/$bin" \
+              --repo alephnull-sh/deadair \
+              --signer-workflow alephnull-sh/deadair/.github/workflows/release.yml \
+              --source-ref "refs/tags/${version}" \
+              --predicate-type https://slsa.dev/provenance/v1 \
+              --deny-self-hosted-runners
+          done
+
+          printf '%s\n' "$version" >VERSION
+          escaped_ver=${version//./\\.}
+          grep -E " deadair_${escaped_ver}_(linux|darwin|windows)-(amd64|arm64)(\\.exe)?$" "$tmpdir/checksums.txt" \
+            | LC_ALL=C sort -k2,2 >checksums.txt
+
+          if [[ $(wc -l <checksums.txt) -ne 6 ]]; then
+            echo "expected 6 binary checksum entries" >&2
+            exit 1
+          fi
+
+          bash tests/test.sh
+
+          if git diff --quiet VERSION checksums.txt; then
+            echo "changed=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >>"$GITHUB_OUTPUT"
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+      - name: Open pull request with pinned checksums
+        if: steps.verify.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_VERSION: ${{ steps.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          branch="chore/deadair-${TARGET_VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add VERSION checksums.txt
+          git commit -m "chore: pin deadair ${TARGET_VERSION} verified binaries"
+
+          gh auth setup-git
+          git push --force-with-lease origin "HEAD:refs/heads/${branch}"
+
+          if gh pr view "$branch" >/dev/null 2>&1; then
+            echo "Pull request for $branch already exists"
+          else
+            gh pr create \
+              --base main \
+              --head "$branch" \
+              --title "chore: pin deadair ${TARGET_VERSION} binaries" \
+              --body "Pins verified SHA-256 checksums for \`alephnull-sh/deadair\` \`${TARGET_VERSION}\` across all 6 release targets. Every binary passed SHA-256 and SLSA v1 provenance attestation verification (\`gh attestation verify\`)."
+          fi
