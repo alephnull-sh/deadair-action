@@ -153,11 +153,15 @@ must_blank_non_scan = [
 
 for step in steps:
     name = step.splitlines()[0].strip()
+    assert re.search(r'(?m)^\s+GITHUB_TOKEN: ""$', step), f"step '{name}' must blank GITHUB_TOKEN"
     if name == "Run deadair coverage check":
-        for var in ("DEADAIR_REDACT_KEY_FILE", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
+        for var in ("GH_TOKEN", "DEADAIR_REDACT_KEY_FILE", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
             assert re.search(rf'(?m)^\s+{var}: ""$', step), f"scan step must blank {var}"
-    else:
+    elif name == "Install verified deadair binary":
         for var in must_blank_non_scan:
+            assert re.search(rf'(?m)^\s+{var}: ""$', step), f"step '{name}' must blank {var}"
+    else:
+        for var in must_blank_non_scan + ["GH_TOKEN"]:
             assert re.search(rf'(?m)^\s+{var}: ""$', step), f"step '{name}' must blank {var}"
 PY
 
@@ -465,17 +469,17 @@ changed_cases() {
 		DEADAIR_ACTION_CHANGED_ONLY=true 2>/dev/null
 	assert_eq "$(read_kv "$OUT_FILE" failed)" "true" "initial branch push fails closed"
 
-	# 5k. Symlink candidate rule fails closed in changed-only mode (POSIX filesystems).
+	# 5k. Symlink candidate rule fails closed in changed-only mode (POSIX filesystems) and escapes summary Markdown.
 	(
 		cd "$work/repo"
 		git checkout main >/dev/null 2>&1
 		git checkout -b feat/symlink >/dev/null 2>&1
-		if ln -s ../README.md detections/windows/link.json 2>/dev/null && [[ -L detections/windows/link.json ]]; then
-			git add detections/windows/link.json
+		if ln -s ../README.md "detections/windows/[link]_evil.json" 2>/dev/null && [[ -L "detections/windows/[link]_evil.json" ]]; then
+			git add "detections/windows/[link]_evil.json"
 			git commit -m "symlink rule" >/dev/null
 		fi
 	)
-	if [[ -L "$work/repo/detections/windows/link.json" ]]; then
+	if [[ -L "$work/repo/detections/windows/[link]_evil.json" ]]; then
 		printf '{"pull_request":{"base":{"sha":"%s"},"head":{"sha":"%s"}}}\n' "$del_base" "$(git -C "$work/repo" rev-parse HEAD)" >"$event_pr"
 		run_changed "$work/repo" \
 			GITHUB_EVENT_NAME=pull_request \
@@ -484,7 +488,73 @@ changed_cases() {
 			DEADAIR_ACTION_CHANGED_ONLY=true 2>/dev/null
 		assert_eq "$(read_kv "$OUT_FILE" failed)" "true" "symlink rule fails closed"
 		assert_contains "$(cat "$SUM_FILE")" "symlink" "symlink summary"
+		assert_contains "$(cat "$SUM_FILE")" '\[link\]\_evil.json' "symlink path escaped in summary"
+
+		# 5l. Nested symlink inside configured directory also fails closed when changed-only=false.
+		run_changed "$work/repo" \
+			DEADAIR_ACTION_CANDIDATE_RULE="detections/" \
+			DEADAIR_ACTION_CHANGED_ONLY=false 2>/dev/null
+		assert_eq "$(read_kv "$OUT_FILE" failed)" "true" "nested symlink fails closed in non-changed-only mode"
 	fi
+
+	# 5m. exclude-paths filters non-rule JSON/YAML in both changed-only=true and changed-only=false.
+	(
+		cd "$work/repo"
+		git checkout main >/dev/null 2>&1
+		git checkout -b feat/excludes >/dev/null 2>&1
+		mkdir -p detections/tests
+		printf '{"not_a_rule":true}\n' >detections/tests/fixture.json
+		printf '{"param":1}\n' >detections/windows/parameters.json
+		printf '{"rule_id":"r4","name":"Real rule","index":["logs-*"]}\n' >detections/windows/real.json
+		git add detections/
+		git commit -m "add real rule plus fixtures" >/dev/null
+	)
+	local ex_head
+	ex_head=$(git -C "$work/repo" rev-parse HEAD)
+	printf '{"pull_request":{"base":{"sha":"%s"},"head":{"sha":"%s"}}}\n' "$del_base" "$ex_head" >"$event_pr"
+	run_changed "$work/repo" \
+		GITHUB_EVENT_NAME=pull_request \
+		GITHUB_EVENT_PATH="$event_pr" \
+		DEADAIR_ACTION_CANDIDATE_RULE="detections/" \
+		DEADAIR_ACTION_EXCLUDE_PATHS="$(printf 'detections/tests/**\n**/parameters.json')" \
+		DEADAIR_ACTION_CHANGED_ONLY=true
+	assert_eq "$(read_kv "$OUT_FILE" failed)" "false" "exclude-paths changed-only failed=false"
+	assert_eq "$(read_kv "$OUT_FILE" skip)" "false" "exclude-paths changed-only skip=false"
+	rf=$(read_kv "$OUT_FILE" rules-file)
+	selected=$(tr '\0' '\n' <"$rf" | LC_ALL=C sort)
+	assert_eq "$selected" "detections/windows/real.json" "exclude-paths filters fixtures and parameters.json"
+
+	run_changed "$work/repo" \
+		DEADAIR_ACTION_CANDIDATE_RULE="detections/" \
+		DEADAIR_ACTION_EXCLUDE_PATHS="$(printf 'detections/tests/**\n**/parameters.json')" \
+		DEADAIR_ACTION_CHANGED_ONLY=false
+	assert_eq "$(read_kv "$OUT_FILE" failed)" "false" "exclude-paths full scan failed=false"
+	rf=$(read_kv "$OUT_FILE" rules-file)
+	selected=$(tr '\0' '\n' <"$rf" | LC_ALL=C sort)
+	assert_not_contains "$selected" "fixture.json" "non-changed-only excludes tests/**"
+	assert_not_contains "$selected" "parameters.json" "non-changed-only excludes **/parameters.json"
+	assert_contains "$selected" "detections/windows/real.json" "non-changed-only retains real rule"
+
+	# 5n. Unsupported rule format (.toml) produces helpful skip notice instead of silent skip.
+	(
+		cd "$work/repo"
+		git checkout main >/dev/null 2>&1
+		git checkout -b feat/toml-only >/dev/null 2>&1
+		printf '[rule]\nname = "Elastic TOML"\n' >detections/windows/rule.toml
+		git add detections/windows/rule.toml
+		git commit -m "add toml rule" >/dev/null
+	)
+	local toml_head toml_stdout
+	toml_head=$(git -C "$work/repo" rev-parse HEAD)
+	printf '{"pull_request":{"base":{"sha":"%s"},"head":{"sha":"%s"}}}\n' "$del_base" "$toml_head" >"$event_pr"
+	toml_stdout=$(run_changed "$work/repo" \
+		GITHUB_EVENT_NAME=pull_request \
+		GITHUB_EVENT_PATH="$event_pr" \
+		DEADAIR_ACTION_CANDIDATE_RULE="detections/" \
+		DEADAIR_ACTION_CHANGED_ONLY=true)
+	assert_eq "$(read_kv "$OUT_FILE" skip)" "true" "toml-only PR skips"
+	assert_contains "$toml_stdout" "::notice title=deadair skipped::" "toml-only PR emits export notice"
+	assert_contains "$(cat "$SUM_FILE")" "export or compilation" "toml-only summary mentions export"
 }
 changed_cases
 

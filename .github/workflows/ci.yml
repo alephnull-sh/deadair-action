@@ -5,17 +5,22 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions: {}
 
 jobs:
   zizmor:
     name: Security audit (zizmor)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -27,9 +32,26 @@ jobs:
           strict-collection: true
           online-audits: false
 
+  shellcheck:
+    name: Lint scripts (shellcheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run shellcheck
+        shell: bash
+        run: shellcheck -S warning scripts/*.sh tests/test.sh
+
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     permissions:
       contents: read
     strategy:
@@ -38,7 +60,7 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -93,7 +115,7 @@ jobs:
           url=$(tr -d '\r\n' <"$ready_file")
           printf 'url=%s\n' "$url" >>"$GITHUB_OUTPUT"
 
-          mkdir -p .ci-fixtures/detections/windows
+          mkdir -p .ci-fixtures/detections/windows .ci-fixtures/detections/tests
           cat >.ci-fixtures/detections/windows/healthy-endpoint.json <<'EOF'
           {
             "rule_id": "cand-healthy-endpoint",
@@ -116,6 +138,7 @@ jobs:
             ]
           }
           EOF
+          printf '{"not_a_rule": true}\n' >.ci-fixtures/detections/tests/fixture.json
 
       - name: E2E candidate check (passed + provenance attestation + artifact upload)
         id: e2e-pass
@@ -146,7 +169,7 @@ jobs:
           [[ $GOT_GATED == 0 ]]
           [[ -s $GOT_REPORT ]]
 
-      - name: E2E candidate check (blocked advisory + redacted + disclosed path + SARIF)
+      - name: E2E candidate check (blocked advisory + exclude-paths + redacted + disclosed path + SARIF)
         id: e2e-blocked
         uses: $/
         with:
@@ -155,6 +178,8 @@ jobs:
           kibana-url: ${{ steps.mock.outputs.url }}
           api-key: testkey
           candidate-rule: .ci-fixtures/detections/
+          exclude-paths: |
+            .ci-fixtures/detections/tests/**
           redact-report: "true"
           disclose-candidate-paths: "true"
           sarif-out: deadair-e2e.sarif

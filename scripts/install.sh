@@ -108,7 +108,7 @@ else
 		base_url="${custom_base_url%/}"
 	fi
 	url="${base_url}/${asset}"
-	if ! curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 --max-time 120 -o "$dest" "$url"; then
+	if ! curl -fsSLg --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --retry 3 --retry-delay 2 --max-time 120 -o "$dest" "$url"; then
 		rm -f "$dest"
 		fail_install "failed to download $asset (check network access or binary-base-url)"
 	fi
@@ -126,6 +126,7 @@ if [[ $verify_attestation == true ]]; then
 		fail_install 'verify-attestation is enabled, but gh CLI is not installed'
 	fi
 	if ! gh attestation verify "$dest" \
+		--hostname github.com \
 		--repo alephnull-sh/deadair \
 		--signer-workflow alephnull-sh/deadair/.github/workflows/release.yml \
 		--source-ref "refs/tags/${version}" \

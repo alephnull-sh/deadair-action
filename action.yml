@@ -1,5 +1,5 @@
-name: "deadair — Detection Coverage Check"
-description: "Check whether Microsoft Sentinel, Elastic, and OpenSearch detections have the live logs they need in PRs and CI."
+name: "deadair — SIEM Detection Coverage Check"
+description: "Verify Microsoft Sentinel, Elastic Security & OpenSearch SIEM rules have live logs and fields in Detection-as-Code PRs."
 
 inputs:
   backend:
@@ -9,7 +9,7 @@ inputs:
     description: "Elasticsearch base URL (or DEADAIR_ES_URL)"
     required: false
   kibana-url:
-    description: "Kibana base URL (or DEADAIR_KIBANA_URL)"
+    description: "Kibana base URL (or DEADAIR_KIBANA_URL; required for Elastic scans with deadair v1.1.0)"
     required: false
   kibana-space:
     description: "Elastic Kibana space containing the rules"
@@ -66,6 +66,9 @@ inputs:
     description: "Restrict candidate-rule to rule files added, copied, modified, or renamed in the current pull request or push. Zero matching rule files skips the scan cleanly."
     required: false
     default: "false"
+  exclude-paths:
+    description: "Optional newline-separated repo-relative path globs to skip under candidate-rule (for example detections/tests/* or **/parameters.json)"
+    required: false
   policy-file:
     description: "Path to a deadair policy JSON file (expected feeds, field checks, thresholds, gates)"
     required: false
@@ -73,7 +76,7 @@ inputs:
     description: "Path to a deadair expected-downtime JSON file"
     required: false
   max-stale:
-    description: "Source freshness window before a source counts as stale (for example 30m or 2h)"
+    description: "Source freshness window before a source counts as stale (deadair default is 30m; set for example 2h or 24h for low-volume tables)"
     required: false
   fail-on:
     description: "Enforcement mode: findings (fail on blocked and incomplete) or never (advisory: pass on blocked, still fail on incomplete)"
@@ -151,11 +154,14 @@ runs:
       env:
         DEADAIR_ACTION_CANDIDATE_RULE: ${{ inputs.candidate-rule }}
         DEADAIR_ACTION_CHANGED_ONLY: ${{ inputs.changed-only }}
+        DEADAIR_ACTION_EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
         DEADAIR_ACTION_FAIL_ON: ${{ inputs.fail-on }}
         DEADAIR_ACTION_DISCLOSE_CANDIDATE_PATHS: ${{ inputs.disclose-candidate-paths }}
         DEADAIR_ACTION_ANNOTATIONS: ${{ inputs.annotations }}
         DEADAIR_ACTION_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
         DEADAIR_ACTION_UPLOAD_ARTIFACT: ${{ inputs.upload-artifact }}
+        GITHUB_TOKEN: ""
+        GH_TOKEN: ""
         DEADAIR_BACKEND: ""
         DEADAIR_ES_URL: ""
         DEADAIR_KIBANA_URL: ""
@@ -198,6 +204,7 @@ runs:
         DEADAIR_ACTION_VERIFY_ATTESTATION: ${{ inputs.verify-attestation }}
         DEADAIR_ACTION_BINARY_BASE_URL: ${{ inputs.binary-base-url }}
         DEADAIR_ACTION_BINARY_PATH: ${{ inputs.binary-path }}
+        GITHUB_TOKEN: ""
         GH_TOKEN: ${{ inputs.verify-attestation == 'true' && github.token || '' }}
         DEADAIR_BACKEND: ""
         DEADAIR_ES_URL: ""
@@ -267,15 +274,19 @@ runs:
         DEADAIR_ACTION_DISCLOSE_CANDIDATE_PATHS: ${{ inputs.disclose-candidate-paths }}
         DEADAIR_ACTION_ANNOTATIONS: ${{ inputs.annotations }}
         DEADAIR_ACTION_SARIF_OUT: ${{ inputs.sarif-out }}
+        GITHUB_TOKEN: ""
+        GH_TOKEN: ""
         DEADAIR_REDACT_KEY_FILE: ""
         ACTIONS_ID_TOKEN_REQUEST_URL: ""
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
       run: bash "$GITHUB_ACTION_PATH/scripts/scan.sh"
 
     - name: Upload JSON evidence
-      if: steps.changed.outputs.skip != 'true' && steps.scan.outputs.report-created == 'true' && inputs.upload-artifact == 'true'
+      if: steps.changed.outputs.skip != 'true' && steps.scan.outputs.report-created == 'true' && steps.scan.outputs.report-path != '' && inputs.upload-artifact == 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       env:
+        GITHUB_TOKEN: ""
+        GH_TOKEN: ""
         DEADAIR_BACKEND: ""
         DEADAIR_ES_URL: ""
         DEADAIR_KIBANA_URL: ""
@@ -325,6 +336,8 @@ runs:
         DEADAIR_ACTION_EXIT_CODE: ${{ steps.scan.outputs.exit-code }}
         DEADAIR_ACTION_REPORT_CREATED: ${{ steps.scan.outputs.report-created }}
         DEADAIR_ACTION_FAIL_ON: ${{ inputs.fail-on }}
+        GITHUB_TOKEN: ""
+        GH_TOKEN: ""
         DEADAIR_BACKEND: ""
         DEADAIR_ES_URL: ""
         DEADAIR_KIBANA_URL: ""

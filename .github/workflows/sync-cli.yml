@@ -1,35 +1,37 @@
-name: Sync deadair CLI checksums
+name: Verify upstream deadair CLI release
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Exact deadair release tag to pin (for example v1.1.0)"
+        description: "Exact deadair release tag to verify and pin (for example v1.1.0)"
         required: true
         type: string
-  repository_dispatch:
-    types: [cli-release]
+
+concurrency:
+  group: sync-cli-${{ inputs.version }}
+  cancel-in-progress: false
 
 permissions: {}
 
 jobs:
-  sync:
-    name: Verify upstream release and open checksum PR
+  verify:
+    name: Verify SLSA provenance and compute pinned checksums
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     steps:
       - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Verify upstream binaries, attestations, and checksums
+      - name: Download binaries, verify SLSA v1 provenance, and compute checksums directly
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
-          DISPATCH_VERSION: ${{ inputs.version || github.event.client_payload.version }}
+          DISPATCH_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           version=$(printf '%s' "$DISPATCH_VERSION" | tr -d '[:space:]')
@@ -41,70 +43,66 @@ jobs:
           tmpdir=$(mktemp -d)
           trap 'rm -rf "$tmpdir"' EXIT
 
-          gh release download "$version" -R alephnull-sh/deadair -D "$tmpdir"
-          (cd "$tmpdir" && sha256sum -c checksums.txt)
+          # Verify the upstream release exists and is immutable before touching any assets.
+          immutable=$(gh api "repos/alephnull-sh/deadair/releases/tags/${version}" --jq '.immutable')
+          if [[ $immutable != true ]]; then
+            echo "refusing to pin non-immutable upstream release ${version}" >&2
+            exit 1
+          fi
 
-          for bin in \
-            "deadair_${version}_darwin-amd64" \
-            "deadair_${version}_darwin-arm64" \
-            "deadair_${version}_linux-amd64" \
-            "deadair_${version}_linux-arm64" \
-            "deadair_${version}_windows-amd64.exe" \
-            "deadair_${version}_windows-arm64.exe"; do
+          bins=(
+            "deadair_${version}_darwin-amd64"
+            "deadair_${version}_darwin-arm64"
+            "deadair_${version}_linux-amd64"
+            "deadair_${version}_linux-arm64"
+            "deadair_${version}_windows-amd64.exe"
+            "deadair_${version}_windows-arm64.exe"
+          )
+
+          gh release download "$version" -R alephnull-sh/deadair -D "$tmpdir"
+
+          out_dir="$RUNNER_TEMP/deadair-pin-bundle"
+          mkdir -p "$out_dir"
+          : >"$out_dir/checksums.txt"
+
+          for bin in "${bins[@]}"; do
             if [[ ! -f "$tmpdir/$bin" ]]; then
               echo "missing expected release binary: $bin" >&2
               exit 1
             fi
             gh attestation verify "$tmpdir/$bin" \
+              --hostname github.com \
               --repo alephnull-sh/deadair \
               --signer-workflow alephnull-sh/deadair/.github/workflows/release.yml \
               --source-ref "refs/tags/${version}" \
               --predicate-type https://slsa.dev/provenance/v1 \
               --deny-self-hosted-runners
+            (cd "$tmpdir" && sha256sum "$bin") >>"$out_dir/checksums.txt"
           done
 
-          printf '%s\n' "$version" >VERSION
-          escaped_ver=${version//./\\.}
-          grep -E " deadair_${escaped_ver}_(linux|darwin|windows)-(amd64|arm64)(\\.exe)?$" "$tmpdir/checksums.txt" \
-            | LC_ALL=C sort -k2,2 >checksums.txt
+          LC_ALL=C sort -k2,2 -o "$out_dir/checksums.txt" "$out_dir/checksums.txt"
+          printf '%s\n' "$version" >"$out_dir/VERSION"
 
-          if [[ $(wc -l <checksums.txt) -ne 6 ]]; then
-            echo "expected 6 binary checksum entries" >&2
-            exit 1
-          fi
-
+          cp "$out_dir/VERSION" VERSION
+          cp "$out_dir/checksums.txt" checksums.txt
           bash tests/test.sh
 
-          if git diff --quiet VERSION checksums.txt; then
-            echo "changed=false" >>"$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >>"$GITHUB_OUTPUT"
-          fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
 
-      - name: Open pull request with pinned checksums
-        if: steps.verify.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_VERSION: ${{ steps.verify.outputs.version }}
-        run: |
-          set -euo pipefail
-          branch="chore/deadair-${TARGET_VERSION}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
-          git add VERSION checksums.txt
-          git commit -m "chore: pin deadair ${TARGET_VERSION} verified binaries"
+          {
+            printf '### Verified `deadair` %s binary pins\n\n' "$version"
+            printf 'All 6 binaries passed SLSA v1 provenance attestation verification (`--deny-self-hosted-runners`) on an immutable upstream release. Download the `deadair-pin-%s` artifact and open a signed PR updating `VERSION` and `checksums.txt`.\n\n' "$version"
+            printf '```text\n'
+            cat "$out_dir/checksums.txt"
+            printf '```\n'
+          } >>"$GITHUB_STEP_SUMMARY"
 
-          gh auth setup-git
-          git push --force-with-lease origin "HEAD:refs/heads/${branch}"
-
-          if gh pr view "$branch" >/dev/null 2>&1; then
-            echo "Pull request for $branch already exists"
-          else
-            gh pr create \
-              --base main \
-              --head "$branch" \
-              --title "chore: pin deadair ${TARGET_VERSION} binaries" \
-              --body "Pins verified SHA-256 checksums for \`alephnull-sh/deadair\` \`${TARGET_VERSION}\` across all 6 release targets. Every binary passed SHA-256 and SLSA v1 provenance attestation verification (\`gh attestation verify\`)."
-          fi
+      - name: Upload verified VERSION and checksums.txt bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deadair-pin-${{ steps.verify.outputs.version }}
+          path: |
+            ${{ runner.temp }}/deadair-pin-bundle/VERSION
+            ${{ runner.temp }}/deadair-pin-bundle/checksums.txt
+          if-no-files-found: error
+          retention-days: 7

@@ -1,57 +1,61 @@
-# deadair — Detection Coverage Check
+# deadair — SIEM Detection Coverage Check
 
-Check whether your detections have the logs they need — before you merge them, and after they are running in production.
+[![deadair CLI stars](https://img.shields.io/github/stars/alephnull-sh/deadair?style=flat&label=deadair%20CLI&color=286da8)](https://github.com/alephnull-sh/deadair)
+[![CI](https://github.com/alephnull-sh/deadair-action/actions/workflows/ci.yml/badge.svg)](https://github.com/alephnull-sh/deadair-action/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/alephnull-sh/deadair-action/badge)](https://scorecard.dev/viewer/?uri=github.com/alephnull-sh/deadair-action)
+[![Pinned deadair](https://img.shields.io/badge/deadair_CLI-v1.1.0-286da8)](https://github.com/alephnull-sh/deadair/releases/tag/v1.1.0)
 
-[`deadair`](https://github.com/alephnull-sh/deadair) connects read-only to **Microsoft Sentinel**, **Elastic Security**, or **OpenSearch Security Analytics** and verifies whether the tables, indices, data streams, freshness windows, and required fields behind your detection rules are actually present and usable.
+**Check whether your Microsoft Sentinel, Elastic Security, and OpenSearch SIEM detections have the live logs and fields they need — before you merge them, and after they are running in production.**
+
+Official GitHub Action for [`alephnull-sh/deadair`](https://github.com/alephnull-sh/deadair) — featured in [Detection Engineering Weekly](https://www.detectionengineering.net/i/208193682/detection-engineering-gem) and [tl;dr sec #341](https://tldrsec.com/p/tldr-sec-341) · [Technical write-up](https://alephnull-sh.github.io/deadair/) · [Sample HTML report](https://alephnull-sh.github.io/deadair/examples/sentinel/report.html)
+
+Linters and Sigma validators check rule syntax; `deadair` connects read-only to your SIEM and verifies whether your compiled Microsoft Sentinel, Elastic Security, or OpenSearch rules actually have live, fresh telemetry and searchable fields.
 
 | Workflow | Question answered | Trigger | What you get |
 |---|---|---|---|
-| **Pull request check** | Will this detection have usable data? | `pull_request` (`candidate-rule` + `changed-only: true`) | Exact `file:line` feedback in the job summary, native annotations, and optional SARIF |
+| **Pull request check** | Will this detection have usable data? | `pull_request` (`candidate-rule` + `changed-only: true`) | Verified `file:line` feedback in the job summary, native PR annotations, and optional SARIF |
 | **Scheduled coverage check** | Which detections have lost their data? | `schedule` (no `candidate-rule`) | Blast-radius ranking showing which broken log source took down the most rules |
 
-All evidence evaluation runs inside a pinned, SHA-256-verified [`deadair`](https://github.com/alephnull-sh/deadair) release binary. This Action handles verified installation, changed rule-file selection, GitHub presentation, and enforcement.
+All evidence evaluation runs inside a pinned, SHA-256-verified [`deadair`](https://github.com/alephnull-sh/deadair) release binary (with optional SLSA v1 provenance verification). This composite Action contains zero bundled JavaScript, zero npm dependencies, and only one optional first-party transitive action (`actions/upload-artifact`).
+
+---
+
+## What you see in GitHub
+
+### Pull request check (verified `file:line` feedback)
+
+![deadair PR Job Summary and inline diff annotation on line 6](https://raw.githubusercontent.com/alephnull-sh/deadair-action/main/docs/assets/pr-check-preview.png)
+
+### Scheduled coverage check (blast-radius ranking across 500 rules)
+
+![deadair Scheduled Job Summary grouping 200 dead detections under one stale Sysmon stream](https://raw.githubusercontent.com/alephnull-sh/deadair-action/main/docs/assets/scheduled-summary-preview.png)
+
+*Screenshots show unredacted output (`redact-report: false`) as used in private detection repositories. With default redaction (`redact-report: true`) and `disclose-candidate-paths: true`, candidate `file:line` locations remain visible while live SIEM table, index, and data-stream names are replaced with HMAC pseudonyms.*
+
+---
+
+## Supported SIEMs and rule formats
+
+| Backend | Candidate formats parsed directly | Installed rule inventory | Credential guide |
+|---|---|---|---|
+| **Microsoft Sentinel** (KQL / Azure Sentinel) | Sentinel YAML (`.yaml`, `.yml`) and ARM templates (`.json`) | Scheduled & NRT analytics rules via ARM + Log Analytics | [Sentinel read-only setup](https://github.com/alephnull-sh/deadair/blob/main/docs/credentials/sentinel.md) |
+| **Elastic Security** | Kibana detection rule exports (`.json`, `.ndjson`) | Installed Kibana detection rules | [Elastic read-only setup](https://github.com/alephnull-sh/deadair/blob/main/docs/credentials/elastic.md) |
+| **OpenSearch Security Analytics** | OpenSearch monitor / detector JSON (`.json`) | Installed Security Analytics detectors & alerting monitors | [OpenSearch read-only setup](https://github.com/alephnull-sh/deadair/blob/main/docs/credentials/opensearch.md) |
+
+- **Formats requiring a build step first:** Elastic `.toml` (`elastic/detection-rules`), Sentinel Bicep (`.bicep`), Terraform (`.tf`), and Sigma (`.yml`) are not parsed directly; export or compile them to Elastic JSON/NDJSON, Sentinel YAML/ARM, or OpenSearch JSON in an earlier step and pass the output directory to `candidate-rule`.
+- **Cloud scope:** Sentinel currently targets Azure public cloud endpoints (`management.azure.com` and `api.loganalytics.azure.com`).
 
 ---
 
 ## Quick start
 
-> **Production pinning:** The examples below use `@v1` for readability. In production workflows, pin this Action (and actions such as `actions/checkout` and `azure/login`) to a full 40-character commit SHA — for example `alephnull-sh/deadair-action@<commit-sha> # v1.0.0`.
+> **Production pinning:** Examples below use `@v1` for `deadair-action` so snippets stay readable. For production workflows, pin `alephnull-sh/deadair-action` to the full 40-character commit SHA printed in each [GitHub Release](https://github.com/alephnull-sh/deadair-action/releases) (for example `alephnull-sh/deadair-action@<commit-sha> # v1.0.0`).
+>
+> **Day-1 rollout:** The PR workflows below start in **advisory mode** (`fail-on: never`) so findings appear in Job Summaries and PR annotations without blocking merges while you validate permissions and thresholds. Remove `fail-on: never` when ready to enforce as a required check.
 
-### 1. Pull request check (Elastic Security)
+### 1. Microsoft Sentinel PR check (Azure OIDC)
 
-Checks only candidate rule files added, modified, or renamed in the pull request. If a PR changes documentation or only deletes rules, the check finishes as `skipped` (`exit 0`) and never falls back to an installed SIEM scan.
-
-```yaml
-name: Detection coverage (PR)
-
-on:
-  pull_request:
-
-permissions:
-  contents: read
-
-jobs:
-  coverage:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: alephnull-sh/deadair-action@v1
-        with:
-          backend: elastic
-          elasticsearch-url: ${{ vars.ES_URL }}
-          api-key: ${{ secrets.ES_API_KEY }}
-          candidate-rule: detections/
-          changed-only: true
-          disclose-candidate-paths: true
-```
-
-### 2. Pull request check (Microsoft Sentinel with Azure OIDC)
-
-Use a dedicated job for `id-token: write` so untrusted build or lint steps do not share the job that holds Azure OIDC credentials.
+Requires **Microsoft Sentinel Reader** and **Log Analytics Reader** on the target workspace ([setup guide](https://github.com/alephnull-sh/deadair/blob/main/docs/credentials/sentinel.md)). Match the Entra federated credential's subject to the protected `sentinel-read` GitHub Environment (branch-scoped Entra subjects fail with `AADSTS700213` on `pull_request` events).
 
 ```yaml
 name: Detection coverage (Sentinel PR)
@@ -64,22 +68,25 @@ permissions: {}
 jobs:
   coverage:
     runs-on: ubuntu-latest
+    environment: sentinel-read
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: azure/login@v2
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - uses: alephnull-sh/deadair-action@v1
+        env:
+          AZURE_TOKEN_CREDENTIALS: AzureCLICredential
         with:
           backend: sentinel
           azure-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
@@ -87,12 +94,53 @@ jobs:
           sentinel-workspace: ${{ vars.SENTINEL_WORKSPACE }}
           candidate-rule: detections/
           changed-only: true
-          disclose-candidate-paths: true
+          exclude-paths: |
+            detections/tests/**
+            **/parameters.json
+          fail-on: never          # advisory first week; remove to block PRs
+          redact-report: false    # private repos only; keep true on public repos
 ```
 
-### 3. Scheduled coverage check (Elastic Security)
+### 2. Elastic Security PR check
 
-Omit `candidate-rule` to audit all enabled detections installed in the SIEM and rank outages by blast radius.
+Requires a read-only Elastic API key ([setup guide](https://github.com/alephnull-sh/deadair/blob/main/docs/credentials/elastic.md)). Both `elasticsearch-url` and `kibana-url` are required for Elastic scans with `deadair v1.1.0`.
+
+```yaml
+name: Detection coverage (Elastic PR)
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: alephnull-sh/deadair-action@v1
+        with:
+          backend: elastic
+          elasticsearch-url: ${{ vars.ES_URL }}
+          kibana-url: ${{ vars.KIBANA_URL }}
+          api-key: ${{ secrets.ES_API_KEY }}
+          candidate-rule: detections/
+          changed-only: true
+          exclude-paths: |
+            detections/tests/**
+          fail-on: never          # advisory first week; remove to block PRs
+          redact-report: false    # private repos only; keep true on public repos
+```
+
+### 3. Scheduled coverage check (installed SIEM estate)
+
+Omit `candidate-rule` to audit all enabled detections installed in the SIEM and group outages by blast radius. For private repos, set `redact-report: false` (or supply a persistent `redact-key-file`) so morning summaries and artifacts remain actionable rather than using ephemeral per-run HMAC hashes.
 
 ```yaml
 name: Detection coverage (Scheduled)
@@ -102,81 +150,135 @@ on:
     - cron: "0 7 * * *"
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   coverage:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: alephnull-sh/deadair-action@v1
+      - id: coverage
+        uses: alephnull-sh/deadair-action@v1
         with:
           backend: elastic
           elasticsearch-url: ${{ vars.ES_URL }}
           kibana-url: ${{ vars.KIBANA_URL }}
           api-key: ${{ secrets.ES_API_KEY }}
-          policy-file: deadair-policy.json
+          max-stale: 2h
+          redact-report: false    # private repos only
+          fail-on: never          # or pass policy-file to accept known backlog
+
+      - name: Route structured outputs
+        if: ${{ !cancelled() }}
+        env:
+          OUTCOME: ${{ steps.coverage.outputs.outcome }}
+          DEAD: ${{ steps.coverage.outputs.dead-count }}
+          IMPAIRED: ${{ steps.coverage.outputs.impaired-count }}
+          GATED: ${{ steps.coverage.outputs.gated-findings }}
+        run: echo "outcome=$OUTCOME dead=$DEAD impaired=$IMPAIRED gated=$GATED"
 ```
 
 ### 4. OpenSearch Security Analytics
 
+Supports basic auth (`opensearch-username` / `opensearch-password`) or API key (`opensearch-api-key`). See the [OpenSearch credential guide](https://github.com/alephnull-sh/deadair/blob/main/docs/credentials/opensearch.md).
+
 ```yaml
+name: Detection coverage (OpenSearch PR)
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       - uses: alephnull-sh/deadair-action@v1
         with:
           backend: opensearch
           opensearch-url: ${{ vars.OPENSEARCH_URL }}
-          opensearch-api-key: ${{ secrets.OPENSEARCH_API_KEY }}
+          opensearch-username: ${{ secrets.OPENSEARCH_USERNAME }}
+          opensearch-password: ${{ secrets.OPENSEARCH_PASSWORD }}
           candidate-rule: detections/
           changed-only: true
-          disclose-candidate-paths: true
+          fail-on: never
+          redact-report: false    # private repos only
+```
+
+### 5. Optional SARIF + GitHub Code Scanning
+
+Use `if: ${{ !cancelled() && steps.coverage.outputs.sarif-path != '' }}` so SARIF still uploads when `fail-on: findings` blocks a PR (`exit 1`). Note that private repositories require GitHub Code Security / GHAS for Code Scanning uploads.
+
+```yaml
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      # ... checkout and deadair-action with id: coverage, sarif-out: deadair.sarif,
+      #     and disclose-candidate-paths: true ...
+
+      - name: Upload SARIF to GitHub Code Scanning
+        if: ${{ !cancelled() && steps.coverage.outputs.sarif-path != '' }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: ${{ steps.coverage.outputs.sarif-path }}
+          category: deadair-detection-coverage
+```
+
+### 6. Private VPC / self-hosted runners (zero external downloads)
+
+Pre-stage the verified `deadair` binary on your self-hosted runner (or mirror it on an internal HTTPS URL via `binary-base-url`). Both paths are still checked against the Action's pinned SHA-256 `checksums.txt`. Leave `verify-attestation: false` on fully air-gapped runners, as `gh attestation verify` queries GitHub's attestation API.
+
+```yaml
+  coverage:
+    runs-on: [self-hosted, linux, siem-vpc]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: alephnull-sh/deadair-action@v1
+        env:
+          HTTPS_PROXY: ${{ vars.CORP_PROXY }}
+        with:
+          backend: elastic
+          elasticsearch-url: https://es.internal.corp:9200
+          kibana-url: https://kibana.internal.corp:5601
+          api-key: ${{ secrets.ES_API_KEY }}
+          ca-cert: /etc/ssl/certs/corp-root-ca.pem
+          binary-path: /opt/deadair/deadair_v1.1.0_linux-amd64
+          candidate-rule: detections/
+          changed-only: true
+          upload-artifact: false
+          redact-report: false
 ```
 
 ---
 
-## What you see in GitHub
+## First-week rollout & avoiding false positives
 
-### Pull request job summary
+Three details prevent noisy week-1 surprises in real detection repositories:
 
-With `redact-report: false` in a private repository where exposing source names is permitted:
-
-> ### ✗ deadair · Detection coverage
->
-> **Blocked** · 8 rules checked · 6 passed · 1 blocked · 1 unverified
->
-> | Status | Rule | Finding | Evidence |
-> |---|---|---|---|
-> | BLOCKED | `detections/windows/encoded-powershell.yml:14` | No matching source | Expected `logs-windows.sysmon_operational-*` · Observed no matching index or data stream |
-> | UNVERIFIED | `detections/azure/suspicious-signin.yml:9` | Unverified input | `SigninLogs` freshness could not be established; check workspace read permissions |
-
-With default redaction (`redact-report: true`) and `disclose-candidate-paths: true`, the job summary, native annotations, and SARIF still point reviewers to `detections/windows/encoded-powershell.yml:14`, while live SIEM source, table, and index names stay replaced with HMAC pseudonyms.
-
-### Scheduled job summary
-
-Instead of dumping hundreds of identical rule failures, installed scans group dead detections by the underlying source or selector causing the widest loss of coverage:
-
-> ### ✗ deadair · Detection coverage
->
-> **Blocked** · 500 enabled · 235 cannot fire · 29 impaired · 271 gated findings
->
-> #### Where to start
->
-> | Affected | Source or selector | Evidence | Top severity |
-> |---:|---|---|---|
-> | 200 | `logs-windows.sysmon_operational-default` | Stale · 2h16m | critical |
-> | 8 | `logs-auditd.log-default` | Empty | high |
-> | 8 | `logs-o365.audit-default` | Stale · 1h14m | high |
-
-### Accurate candidate annotations and optional SARIF
-
-`deadair` parses candidate rule files (Elastic JSON/NDJSON, Sentinel YAML and ARM templates, OpenSearch JSON) to locate the exact selector, query, or field line behind each finding.
-
-- When the exact line is verified, native workflow annotations and SARIF v2.1.0 (`sarif-out`) attach to that line.
-- When an exact line cannot be established, `deadair` emits a file-level or job-level finding rather than guessing line 1.
-- GitHub Code Scanning only displays inline diff annotations for lines changed in the PR diff; the Job Summary always displays every finding cleanly as the dependable anchor.
+1. **Default `max-stale` is `30m`.** Low-frequency audit tables (`AuditLogs`, `AzureActivity`, `AWSCloudTrail`, `o365.audit`) and staging SIEMs frequently go >30 minutes without an event. Set `max-stale` (for example `24h`) or configure per-source freshness windows in a [`policy-file`](https://github.com/alephnull-sh/deadair/blob/main/docs/usage.md#set-the-gate-policy) and maintenance windows in a `downtime-file`.
+2. **Candidate rules with `enabled: false` are evaluated as enabled.** That lets you test staged rules before enabling them in production; if you intentionally merge disabled rules for log sources not onboarded yet, keep them under an excluded staging directory or use `fail-on: never` until telemetry is live.
+3. **Recommended 3-step rollout:**
+   - **Day 0 (local CLI):** Run `deadair check` and one baseline `deadair scan` locally to verify read-only RBAC, rule parsing, and pre-existing backlog.
+   - **Week 1 (advisory PR check):** Enable `deadair-action` on `pull_request` with `changed-only: true`, `exclude-paths` for test fixtures/parameter files, and `fail-on: never`.
+   - **Week 2+ (enforced PR gate):** Remove `fail-on: never` and mark the job as a required check once non-rule files and thresholds are clean. For scheduled scans with existing backlog, record accepted gaps in `policy-file` (baseline regression-only gating via `fail-on: regression` is planned for `deadair-action v1.1.0`).
 
 ---
 
@@ -195,11 +297,26 @@ Errors and `incomplete` evidence always fail the step, even under `fail-on: neve
 
 ### How `changed-only: true` works
 
-- Requires `candidate-rule` to name the rule file(s) or directory to scope and `fetch-depth: 0` on `actions/checkout` so git history is available.
-- Distinguishes GitHub's default synthetic pull-request merge checkout (`HEAD^1..HEAD`) from an explicit PR head checkout (`git merge-base <base> HEAD..HEAD`).
-- Handles modified, added, copied, and renamed files (scanning the rename destination), ignores deleted files, rejects symlinks, and fails closed if a configured `candidate-rule` directory does not exist.
-- Operates at the **changed rule-file** level: if a multi-rule JSON/NDJSON export file is edited, every candidate rule inside that modified file is evaluated.
-- If zero matching rule files changed (for example, documentation changes or a delete-only PR), the Action exits `0` with `outcome=skipped` and never triggers an installed SIEM scan.
+- Requires `candidate-rule` and `fetch-depth: 0` on `actions/checkout`.
+- Distinguishes GitHub's synthetic pull-request merge checkout (`HEAD^1..HEAD`) from an explicit PR head checkout (`git merge-base <base> HEAD..HEAD`).
+- Handles modified, added, copied, and renamed files (scanning the rename destination), ignores deleted files, rejects symlinks, fails closed on `git diff` errors or nonexistent `candidate-rule` roots, and honors `exclude-paths`.
+- Operates at the **changed rule-file** level: editing a multi-rule JSON/NDJSON export evaluates the rules inside that modified file.
+- If zero supported rule files (`.json`, `.ndjson`, `.yaml`, `.yml`) changed, the Action exits `0` with `outcome=skipped` and never falls through to an installed SIEM scan. If unsupported source extensions (`.toml`, `.bicep`, `.tf`, `.kql`) changed under `candidate-rule`, it emits a clear notice rather than silently masking them.
+
+---
+
+## Trust & Egress Summary (for AppSec Reviews)
+
+| Control | Posture |
+|---|---|
+| **Action runtime** | Pure `composite` action (~750 LOC bash + 1 pinned static Go binary); zero bundled JS, zero npm packages, zero `$GITHUB_PATH` mutations |
+| **Transitive actions** | **1** optional GitHub first-party action: `actions/upload-artifact` pinned by full 40-char SHA (`upload-artifact: false` disables it) |
+| **Required `permissions:`** | `contents: read` (`id-token: write` only for caller-managed Sentinel `azure/login`; `security-events: write` only if uploading SARIF). Never requires `pull-requests: write` |
+| **Binary integrity** | Mandatory 6-platform SHA-256 verification against git-committed [`checksums.txt`](https://github.com/alephnull-sh/deadair-action/blob/main/checksums.txt) (even with `binary-path` / `binary-base-url`); optional `verify-attestation: true` checks SLSA v1 provenance via `gh attestation verify --hostname github.com --deny-self-hosted-runners` |
+| **Credential scoping** | Non-scan steps blank `GITHUB_TOKEN`, `GH_TOKEN` (except optional attestation step), `DEADAIR_*`, `AZURE_*`, `MSI_*`, `IDENTITY_*`, `IMDS_ENDPOINT`, and `ACTIONS_ID_TOKEN_REQUEST_*`. Note: GitHub grants OIDC at the job level and `azure/login` writes to `$HOME/.azure` — see [`SECURITY.md`](https://github.com/alephnull-sh/deadair-action/blob/main/SECURITY.md) |
+| **Outbound hosts** | **Binary install** (skipped if `binary-path` is set): `github.com` → `release-assets.githubusercontent.com` / `objects.githubusercontent.com` (or `binary-base-url`). **Attestation** (opt-in): `api.github.com`, `tuf-repo-cdn.sigstore.dev`. **Artifact upload** (opt-out): `*.actions.githubusercontent.com`, `*.blob.core.windows.net`. **SIEM reads:** caller's Elastic/OpenSearch URLs, or `management.azure.com` + `api.loganalytics.azure.com` + `login.microsoftonline.com` |
+| **Telemetry / phone-home** | **None** |
+| **Static verification** | Audited in CI with `zizmor`, `shellcheck`, cross-OS E2E (`ubuntu`, `macos`, `windows`), OpenSSF Scorecard, and GitHub Immutable Releases |
 
 ---
 
@@ -207,13 +324,13 @@ Errors and `incomplete` evidence always fail the step, even under `fail-on: neve
 
 ### Backend connection
 
-All connection inputs fall back to standard `DEADAIR_*` environment variables when omitted. See the [`deadair` credential guides](https://github.com/alephnull-sh/deadair/tree/main/docs/credentials) for least-privilege read-only setup.
+All connection inputs fall back to standard `DEADAIR_*` environment variables when omitted.
 
 | Input | Default | Description |
 |---|---|---|
 | `backend` | `elastic` | Backend to scan: `elastic`, `opensearch`, or `sentinel` |
 | `elasticsearch-url` | | Elasticsearch base URL (`DEADAIR_ES_URL`) |
-| `kibana-url` | | Kibana base URL (`DEADAIR_KIBANA_URL`; required for installed Elastic scans, optional for candidate-only checks) |
+| `kibana-url` | | Kibana base URL (`DEADAIR_KIBANA_URL`; required for Elastic scans with `deadair v1.1.0`) |
 | `kibana-space` | | Elastic Kibana space containing installed rules |
 | `api-key` | | Elastic API key; also used for OpenSearch if `opensearch-api-key` is empty (`DEADAIR_API_KEY`) |
 | `api-key-file` | | File containing the Elastic or OpenSearch API key |
@@ -237,9 +354,10 @@ All connection inputs fall back to standard `DEADAIR_*` environment variables wh
 |---|---|---|
 | `candidate-rule` | | Candidate rule file or directory (newline-separated for multiple paths). Omit for installed SIEM scans |
 | `changed-only` | `false` | Restrict `candidate-rule` to rule files added, copied, modified, or renamed in the PR or push |
+| `exclude-paths` | | Newline-separated repo-relative globs to skip under `candidate-rule` (for example `detections/tests/**` or `**/parameters.json`) |
 | `policy-file` | | Path to a `deadair` policy JSON file (expected feeds, field checks, thresholds, gates) |
 | `downtime-file` | | Path to a `deadair` expected-downtime JSON file |
-| `max-stale` | | Source freshness window before a source counts as stale (for example `30m` or `2h`) |
+| `max-stale` | `30m` _(CLI default)_ | Source freshness window before a source counts as stale (for example `2h` or `24h`) |
 | `fail-on` | `findings` | Enforcement mode: `findings` or `never` (advisory) |
 | `redact-report` | `true` | Replace live infrastructure and rule names with HMAC pseudonyms; only the exact value `false` disables redaction |
 | `redact-key-file` | | Secret HMAC key file (`>= 32` bytes) for stable pseudonyms across runs; implies redaction |
@@ -262,47 +380,15 @@ All connection inputs fall back to standard `DEADAIR_*` environment variables wh
 
 ## Outputs
 
-Every run populates structured outputs for downstream steps, notifications, or release gates:
-
 | Output | Example | Description |
 |---|---|---|
 | `outcome` | `blocked` | Actual outcome independent of `fail-on`: `passed`, `blocked`, `incomplete`, or `skipped` |
 | `exit-code` | `1` | `deadair` exit code (`0` passed/skipped, `1` blocked, `2` incomplete/error) |
-| `dead-count` | `1` | Assessed detections that cannot fire |
+| `dead-count` | `2` | Assessed detections that cannot fire |
 | `impaired-count` | `0` | Assessed detections with reduced visibility |
-| `gated-findings` | `1` | Active findings gating the configured policy |
+| `gated-findings` | `2` | Active findings gating the configured policy |
 | `report-path` | `/tmp/.../deadair-report.json` | Path to the JSON report on the runner (empty when skipped) |
 | `sarif-path` | `deadair.sarif` | Path to the SARIF v2.1.0 report when `sarif-out` was configured |
-
-Example downstream step reading outputs:
-
-```yaml
-      - id: coverage
-        uses: alephnull-sh/deadair-action@v1
-        with:
-          backend: elastic
-          elasticsearch-url: ${{ vars.ES_URL }}
-          api-key: ${{ secrets.ES_API_KEY }}
-          candidate-rule: detections/
-          changed-only: true
-          fail-on: never
-
-      - name: Inspect structured outcome
-        env:
-          OUTCOME: ${{ steps.coverage.outputs.outcome }}
-          DEAD: ${{ steps.coverage.outputs.dead-count }}
-          GATED: ${{ steps.coverage.outputs.gated-findings }}
-        run: echo "outcome=$OUTCOME dead=$DEAD gated=$GATED"
-```
-
----
-
-## Security and binary verification
-
-- **Verified prebuilt binaries:** Each release pins `VERSION` and 6-platform SHA-256 hashes in [`checksums.txt`](checksums.txt) from an immutable [`alephnull-sh/deadair`](https://github.com/alephnull-sh/deadair/releases) release. This eliminates Go compilation overhead on CI runners; overall runtime depends on SIEM API response times and the number of checked sources.
-- **Provenance verification:** Set `verify-attestation: true` to require GitHub SLSA v1 provenance attestation verification (`gh attestation verify`) in addition to the mandatory SHA-256 check.
-- **Redaction by default:** `redact-report` defaults to `true`. Keep `redact-report: true` on public repositories or shared artifacts, and enable `disclose-candidate-paths: true` only when showing repository-relative rule paths is acceptable.
-- **OIDC and untrusted pull requests:** GitHub grants OIDC (`id-token: write`) permissions at the job level. Never expose live SIEM credentials to untrusted fork code via `pull_request_target`, and keep untrusted build or test steps in a separate job. See [`SECURITY.md`](SECURITY.md) for full guidance.
 
 ---
 
@@ -316,4 +402,4 @@ For multi-environment fleets, Prometheus metrics exporting, offline report inspe
 
 ## License
 
-Apache License 2.0 — see [`LICENSE`](LICENSE).
+Apache License 2.0 — see [`LICENSE`](https://github.com/alephnull-sh/deadair-action/blob/main/LICENSE).

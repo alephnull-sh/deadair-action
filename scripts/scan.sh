@@ -145,7 +145,7 @@ else
 		printf 'gated-findings=0\n'
 		printf 'report-path=\n'
 		printf 'sarif-path=\n'
-		printf 'report-created=%s\n' "$created"
+		printf 'report-created=false\n'
 	} >>"$github_output"
 fi
 

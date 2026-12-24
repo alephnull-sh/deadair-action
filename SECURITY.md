@@ -10,11 +10,11 @@ Key security properties:
 - **Pinned binary verification.** Every release of `deadair-action` commits the exact `VERSION` and 6-platform SHA-256 `checksums.txt` from an immutable `alephnull-sh/deadair` release. Both default downloads and custom `binary-base-url` / `binary-path` inputs are verified against those pinned checksums before execution. Set `verify-attestation: true` to additionally run `gh attestation verify` against the SLSA v1 provenance attestation from `alephnull-sh/deadair/.github/workflows/release.yml`.
 - **Redaction enabled by default.** `redact-report` defaults to `true`. Only the exact value `false` disables redaction. Workspace-relative candidate paths (`disclose-candidate-paths`) are controlled independently so pull request checks can point reviewers to exact lines in the PR diff without disclosing live SIEM infrastructure names.
 - **No dynamic script injection.** Workflow inputs are passed exclusively through environment variables, never interpolated directly into `run:` shell commands.
-- **Per-step credential scoping.** Non-scan steps explicitly blank `DEADAIR_*`, `AZURE_*`, `MSI_*`, `IDENTITY_*`, `IMDS_ENDPOINT`, and `ACTIONS_ID_TOKEN_REQUEST_*` environment variables.
+- **Per-step credential scoping.** Non-scan steps explicitly blank `GITHUB_TOKEN`, `GH_TOKEN` (except the optional attestation step when `verify-attestation: true`), `DEADAIR_*`, `AZURE_*`, `MSI_*`, `IDENTITY_*`, `IMDS_ENDPOINT`, and `ACTIONS_ID_TOKEN_REQUEST_*` environment variables.
 
 ## Job-Level OIDC Trust Boundary
 
-GitHub grants OIDC (`id-token: write`) permissions and ambient runner files at the **job** level, not per individual step. Blanking environment variables inside `deadair-action` reduces accidental leakage between composite steps, but does not isolate untrusted code running in the same job.
+GitHub grants OIDC (`id-token: write`) permissions and ambient runner files (such as `$HOME/.azure` created by `azure/login`) at the **job** level, not per individual step. Blanking environment variables inside `deadair-action` reduces accidental leakage between composite steps, but does not isolate `$HOME/.azure` or untrusted code running in the same job.
 
 Follow these workflow design rules when connecting `deadair-action` to a live SIEM:
 
