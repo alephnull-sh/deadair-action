@@ -7,7 +7,7 @@
 
 **Check whether your Microsoft Sentinel, Elastic Security, and OpenSearch SIEM detections have the live logs and fields they need — before you merge them, and after they are running in production.**
 
-Official GitHub Action for [`alephnull-sh/deadair`](https://github.com/alephnull-sh/deadair) — featured in [Detection Engineering Weekly](https://www.detectionengineering.net/i/208193682/detection-engineering-gem) and [tl;dr sec #341](https://tldrsec.com/p/tldr-sec-341) · [Technical write-up](https://alephnull-sh.github.io/deadair/) · [Sample HTML report](https://alephnull-sh.github.io/deadair/examples/sentinel/report.html)
+Official GitHub Action for [`alephnull-sh/deadair`](https://github.com/alephnull-sh/deadair) — featured in [Detection Engineering Weekly](https://www.detectionengineering.net/i/208193682/detection-engineering-gem) and [tl;dr sec #341](https://tldrsec.com/p/tldr-sec-341) · [Launch write-up](https://alephnull.sh/research/detection-pr-gating/) · [CLI docs](https://alephnull-sh.github.io/deadair/) · [Sample HTML report](https://alephnull-sh.github.io/deadair/examples/sentinel/report.html)
 
 Linters and Sigma validators check rule syntax; `deadair` connects read-only to your SIEM and verifies whether your compiled Microsoft Sentinel, Elastic Security, or OpenSearch rules actually have live, fresh telemetry and searchable fields.
 
@@ -55,7 +55,7 @@ All evidence evaluation runs inside a pinned, SHA-256-verified [`deadair`](https
 
 ### 1. Microsoft Sentinel PR check (Azure OIDC)
 
-Requires **Microsoft Sentinel Reader** and **Log Analytics Reader** on the target workspace ([setup guide](https://github.com/alephnull-sh/deadair/blob/main/docs/credentials/sentinel.md)). Match the Entra federated credential's subject to the protected `sentinel-read` GitHub Environment (branch-scoped Entra subjects fail with `AADSTS700213` on `pull_request` events).
+Requires **Microsoft Sentinel Reader** and **Log Analytics Reader** on the target workspace ([setup guide](https://github.com/alephnull-sh/deadair/blob/main/docs/credentials/sentinel.md)). Match the Entra federated credential's subject to the protected `sentinel-read` GitHub Environment (branch-scoped Entra subjects fail with `AADSTS700213` on `pull_request` events; see the [PR gating write-up](https://alephnull.sh/research/detection-pr-gating/#two-snags-worth-knowing-before-your-first-run)).
 
 ```yaml
 name: Detection coverage (Sentinel PR)
